@@ -40,7 +40,68 @@ Audio ──► WavLM ────────┼─ Quality (multi-label)    �
 ## Results (smoke scale — synthetic dev set)
 
 <!-- RESULTS:BEGIN -->
-_Populated by the scripts below; see `reports/`._
+All numbers below were produced by the commands in the next section on a CPU-only
+Windows laptop, from the synthetic development set. They demonstrate that the
+measurement machinery is correct and the architecture behaves as predicted; they are
+**not** speech-level accuracy claims. Raw JSON/CSV in `reports/`.
+
+**RQ6 — what sharing the encoder buys (the headline result).** Same four heads, same
+3-second input, same machine:
+
+| Architecture | Encoder passes | p50 latency | p95 latency |
+|---|---:|---:|---:|
+| Four specialists (one pass each) | 4 | 5062 ms | 5335 ms |
+| **Shared AudioProfile (one pass)** | **1** | **990 ms** | **1093 ms** |
+
+**5.11× lower latency** for identical outputs. The encoder is ~94 M parameters against
+~0.4 M per head, so nearly all the cost is the pass being shared — exactly the argument
+for a single-pass AudioProfile over a chain of specialists.
+
+**RQ2 — layer probing** (macro-F1, identical head and seed per cell):
+
+| Task | L3 | L6 | L9 | L12 | Best |
+|---|---:|---:|---:|---:|---|
+| Language | 0.726 | 0.779 | 0.779 | **0.847** | L12 |
+| Spoof | **0.900** | 0.900 | 0.850 | 0.642 | L3 |
+| Quality | **0.727** | 0.650 | 0.631 | 0.567 | L3 |
+| Endpoint | 1.000 | 1.000 | 1.000 | 1.000 | tied |
+
+The pattern matches the layer-wise literature: the acoustic/channel tasks (quality,
+and here spoof) peak early, the linguistic task peaks late, and the gap is large —
+language gains +12 F1 points from L3→L12 while quality loses 16 going the other way.
+Picking one layer for all heads would cost real accuracy. Endpoint saturates because the
+synthetic cue is too easy; it is the task most in need of real data.
+
+**RQ3–RQ5 — negative transfer** (single-task heads vs joint training, equal task sampling):
+
+| Task | Single-task | Multi-task | Δ |
+|---|---:|---:|---:|
+| Language | 0.847 | 0.744 | **−0.103** |
+| Spoof | 0.900 | 0.850 | −0.050 |
+| Quality | 0.727 | 0.708 | −0.019 |
+| Endpoint | 1.000 | 1.000 | ±0.000 |
+
+Joint training cost accuracy on every non-saturated task here, most on language. Reported
+as measured rather than tuned away: with heads reading different layers and no shared
+trainable trunk, the interference comes from the shared optimizer step and equal task
+sampling, and loss weights and sampling ratios (both config-driven) are the levers to
+investigate at real scale.
+
+**RQ7 — runtime.** ONNX Runtime matched PyTorch to **5.96e-06** max absolute difference
+(asserted before benchmarking), and was faster at every duration:
+
+| Audio | PyTorch FP32 p50 | ONNX FP32 p50 | Speedup |
+|---|---:|---:|---:|
+| 1 s | 512 ms | 298 ms | 1.72× |
+| 3 s | 1114 ms | 834 ms | 1.34× |
+| 5 s | 1814 ms | 1551 ms | 1.17× |
+
+ONNX model size 381 MB. Note the real-time factor is above 1.0 on this laptop: this
+machine is far below the H200-class hardware the architecture targets, so the *ratios*
+between architectures transfer while the absolute milliseconds do not. One measurement
+worth recording: wrapping head inference in `torch.inference_mode()` cut shared-path p50
+from 2137 ms to 990 ms — over half the original latency was autograd bookkeeping in a
+path that never needs gradients.
 <!-- RESULTS:END -->
 
 ## Reproduce

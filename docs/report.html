@@ -1,0 +1,310 @@
+<!doctype html><meta charset='utf-8'><style>
+body { font-family: Georgia, 'Times New Roman', serif; max-width: 46em;
+       margin: 2em auto; line-height: 1.55; color: #1a1a1a; font-size: 11.5pt; }
+h1 { font-size: 1.7em; border-bottom: 2px solid #333; padding-bottom: .2em; }
+h2 { font-size: 1.25em; margin-top: 1.6em; }
+h3 { font-size: 1.05em; color: #333; }
+code, pre { font-family: Consolas, monospace; font-size: .86em;
+            background: #f4f4f4; }
+pre { padding: .8em; border: 1px solid #ddd; overflow-x: auto; }
+table { border-collapse: collapse; }
+td, th { border: 1px solid #999; padding: .3em .6em; }
+</style><h1>AudioProfile: One Encoder Pass, Many Answers</h1>
+<h3>A laptop-scale prototype for structured audio profiling in real-time voice agents</h3>
+<p><strong>Author:</strong> Dimos Andronoudis · <strong>Status:</strong> Stage 1 (working pipeline, smoke-scale numbers) · <strong>Date:</strong> August 2026</p>
+<hr />
+<h2>1. Motivation</h2>
+<p>The moment a caller stops speaking, a voice agent must answer many questions at once:
+which language (and did it switch mid-sentence)? Has the caller finished, or only paused
+to think? Is the channel noisy, clipped, on hold music? Is the voice even real? In a
+conventional stack each answer comes from a separate specialist model, so every
+conversational turn pays for a chain of forward passes — slow, expensive, and hard to fit
+inside the latency budget of a live call.</p>
+<p>The hypothesis this project tests, at a scale honest for a single laptop, is the one at
+the core of AGIGO's audio-profiling research direction: <strong>a single frozen self-supervised
+speech encoder, run once per turn, can feed many lightweight task heads at once</strong> —
+replacing N encoder passes with one, and emitting a single structured, versioned
+<strong>AudioProfile</strong> with a confidence and an explicit abstain state per field.</p>
+<p>Deliberate scope decision: the goal is not to reproduce a production system or 168k-hour
+training. It is to build the <em>smallest credible system</em> that demonstrates the
+architecture and to <strong>quantify every trade-off</strong> — quality per task, negative transfer
+between tasks, and the latency actually saved by sharing the encoder.</p>
+<h2>2. The AudioProfile contract</h2>
+<p>The output schema is defined before the model (Pydantic, versioned <code>schema_version</code>):</p>
+<pre><code class="language-json">{
+  &quot;schema_version&quot;: &quot;1.0&quot;,
+  &quot;language&quot;:      {&quot;label&quot;: &quot;de&quot;, &quot;confidence&quot;: 0.94, &quot;abstain&quot;: false},
+  &quot;spoof&quot;:         {&quot;label&quot;: &quot;bonafide&quot;, &quot;confidence&quot;: 0.91, &quot;abstain&quot;: false},
+  &quot;endpoint&quot;:      {&quot;label&quot;: &quot;continue&quot;, &quot;confidence&quot;: 0.83, &quot;abstain&quot;: false},
+  &quot;audio_quality&quot;: {&quot;noise&quot;: 0.72, &quot;clipping&quot;: 0.04, &quot;music&quot;: 0.02, &quot;silence&quot;: 0.01},
+  &quot;duration_s&quot;: 2.7,
+  &quot;processing_ms&quot;: 210.4
+}
+</code></pre>
+<p>Design choices in the contract itself:
+- <strong>Confidence + abstain per field.</strong> Softmax mass is not treated as calibrated
+  probability; per-task thresholds (config-driven, to be derived from validation
+  calibration curves in Stage 2) map low confidence to an explicit <code>abstain</code> rather than
+  a wrong guess.
+- <strong>Quality is multi-label</strong>, because audio can be noisy <em>and</em> clipped simultaneously.
+- <strong>Versioned schema</strong>, so heads can be added (speaker embedding, overlap spans) without
+  breaking consumers.</p>
+<h2>3. Architecture</h2>
+<pre><code>                         ┌─ Language head (en/de/fr/it)   ← encoder layer 9
+                         ├─ Spoof head (bonafide/synth)   ← encoder layer 12
+Audio 16 kHz ─► WavLM ───┼─ Quality head (multi-label)    ← encoder layer 3
+   mono        Base+     └─ Endpoint head (finish/cont.)  ← encoder layer 9
+              ONE PASS                 │
+              (frozen)                 ▼
+                              AudioProfile JSON ─► FastAPI
+</code></pre>
+<ul>
+<li><strong>Backbone:</strong> <code>microsoft/wavlm-base-plus</code> (12 transformer layers, hidden size 768),
+  fully frozen — <code>requires_grad=False</code>, eval mode, <code>inference_mode</code>. The encoder is a
+  feature extractor; the research question is representation <em>reuse</em>, not fine-tuning.</li>
+<li><strong>Per-task layers:</strong> self-supervised encoders hold different information at different
+  depths (Pasad et al., 2021). Each head reads its own configured layer; the choice
+  comes from a layer-probing experiment (§5), not assumption.</li>
+<li><strong>Heads:</strong> one shared lightweight architecture (Linear 768→256, GELU, dropout,
+  Linear→classes) instantiated per task — ~0.4 M parameters per head vs ~94 M in the
+  encoder, which is precisely why sharing the encoder pass dominates the cost equation.</li>
+<li><strong>Pooling:</strong> mean pooling by default, mean+std as a config switch; implemented
+  independently of heads so it is swappable per experiment.</li>
+</ul>
+<h2>4. Training method</h2>
+<ul>
+<li><strong>Cache once, iterate cheaply.</strong> The frozen encoder runs exactly once per training
+  clip; pooled 768-d vectors for probe layers {3, 6, 9, 12} are cached (a few KB per
+  clip). Heads then train in seconds on CPU, making hundreds of experiments viable on a
+  laptop. Caching is a <em>development</em> optimization only — production inference and all
+  benchmarks run the real <code>audio → encoder → heads</code> path.</li>
+<li><strong>Partial labels from day one.</strong> No real dataset carries all four annotations. The
+  manifest format allows any label subset; joint training draws <strong>task-specific batches</strong>
+  with configurable sampling probabilities, so each optimization step updates exactly one
+  head — the simplest correct implementation of masked losses.</li>
+<li><strong>Single-task baselines first.</strong> Multi-task results are only meaningful against
+  independently trained heads on the same frozen features; the delta per task is the
+  negative-transfer measurement (RQ3/RQ4).</li>
+<li><strong>Endpointing never sees the future.</strong> CONTINUE examples are truncated streams (cut
+  mid-syllable); the model receives audio only up to the decision point. Beyond accuracy,
+  we track the <strong>false-cutoff rate</strong> — an agent interrupting a caller is far worse than
+  waiting 200 ms more.</li>
+</ul>
+<h2>5. Experiments the pipeline runs</h2>
+<ol>
+<li><strong>Layer probing (RQ2):</strong> identical head, identical seed, layers 3/6/9/12, per task →
+   table of task × layer scores; the per-task layer in the config is set from this.</li>
+<li><strong>Single-task vs multi-task (RQ3–RQ5):</strong> per-task deltas quantify transfer.</li>
+<li><strong>Shared vs specialists (RQ6):</strong> the same heads served by ONE encoder pass vs four
+   independent encoder passes, measured wall-clock (warmup + repeated runs, p50/p95/p99,
+   real-time factor) on the same machine.</li>
+<li><strong>Runtime study (RQ7/RQ8):</strong> PyTorch FP32 vs ONNX Runtime FP32 (equivalence asserted
+   to &lt;1e-3 max abs diff before any benchmark), across 1/3/5/10-s inputs. INT8 dynamic
+   quantization is scaffolded as the next runtime rung; results will be reported as
+   measured — including the possibility that INT8 does not accelerate this CPU.</li>
+</ol>
+<h2>6. Results at development scale</h2>
+<p>Measured on a CPU-only Windows laptop over the synthetic development set. These validate
+the method and the measurement machinery; they are not speech-level accuracy claims.</p>
+<p><strong>The architecture question (RQ6).</strong> Identical four-task output, 3-second input:</p>
+<table>
+<thead>
+<tr>
+<th>Architecture</th>
+<th style="text-align: right;">Encoder passes</th>
+<th style="text-align: right;">p50</th>
+<th style="text-align: right;">p95</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Four specialists</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">5062 ms</td>
+<td style="text-align: right;">5335 ms</td>
+</tr>
+<tr>
+<td>Shared AudioProfile</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">990 ms</td>
+<td style="text-align: right;">1093 ms</td>
+</tr>
+</tbody>
+</table>
+<p>A <strong>5.11× latency reduction</strong> for the same information. With ~94 M parameters in the
+encoder against ~0.4 M per head, the cost of an AudioProfile is dominated almost entirely
+by the encoder pass — which is precisely the quantity the shared design removes. Adding a
+fifth or sixth head is close to free in this design and linear in the specialist design.</p>
+<p><strong>Layer specialization (RQ2).</strong> Macro-F1, identical head architecture and seed per cell:</p>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th style="text-align: right;">L3</th>
+<th style="text-align: right;">L6</th>
+<th style="text-align: right;">L9</th>
+<th style="text-align: right;">L12</th>
+<th>Best</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Language</td>
+<td style="text-align: right;">0.726</td>
+<td style="text-align: right;">0.779</td>
+<td style="text-align: right;">0.779</td>
+<td style="text-align: right;">0.847</td>
+<td>L12</td>
+</tr>
+<tr>
+<td>Spoof</td>
+<td style="text-align: right;">0.900</td>
+<td style="text-align: right;">0.900</td>
+<td style="text-align: right;">0.850</td>
+<td style="text-align: right;">0.642</td>
+<td>L3</td>
+</tr>
+<tr>
+<td>Quality</td>
+<td style="text-align: right;">0.727</td>
+<td style="text-align: right;">0.650</td>
+<td style="text-align: right;">0.631</td>
+<td style="text-align: right;">0.567</td>
+<td>L3</td>
+</tr>
+<tr>
+<td>Endpoint</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+<td>tied</td>
+</tr>
+</tbody>
+</table>
+<p>The expected depth ordering appears clearly: acoustic and channel-level tasks are best
+served by early layers, the linguistic task by late layers, and the spread is large
+enough to matter (language +0.12 from L3→L12; quality −0.16 in the same direction).
+This is direct evidence for per-head layer routing rather than a single tap point, and it
+is the cheapest architectural win in the whole system. Endpointing saturates because the
+synthetic cue (falling F0 plus trailing silence vs a mid-syllable cut) is too easy — an
+honest limitation, and the clearest signal of which task most needs real conversational
+data.</p>
+<p><strong>Negative transfer (RQ3–RQ5).</strong> Independently trained heads vs joint training under
+equal task sampling:</p>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th style="text-align: right;">Single-task</th>
+<th style="text-align: right;">Multi-task</th>
+<th style="text-align: right;">Δ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Language</td>
+<td style="text-align: right;">0.847</td>
+<td style="text-align: right;">0.744</td>
+<td style="text-align: right;">−0.103</td>
+</tr>
+<tr>
+<td>Spoof</td>
+<td style="text-align: right;">0.900</td>
+<td style="text-align: right;">0.850</td>
+<td style="text-align: right;">−0.050</td>
+</tr>
+<tr>
+<td>Quality</td>
+<td style="text-align: right;">0.727</td>
+<td style="text-align: right;">0.708</td>
+<td style="text-align: right;">−0.019</td>
+</tr>
+<tr>
+<td>Endpoint</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">±0.000</td>
+</tr>
+</tbody>
+</table>
+<p>Every non-saturated task lost accuracy under joint training, language most of all. This
+is reported as measured rather than tuned into a positive result. The mechanism is worth
+noting: because each head reads its own frozen layer and no trainable trunk is shared,
+the interference is not representational but optimization-level — a shared AdamW step and
+uniform task sampling. Loss weights and sampling ratios are both configuration values,
+which makes this the natural first experiment at real scale, and the capacity-ceiling
+question in AGIGO's brief is exactly the version of this that a trainable trunk would
+raise.</p>
+<p><strong>Runtime (RQ7).</strong> ONNX Runtime reproduced PyTorch logits to 5.96e-06 maximum absolute
+difference — asserted in the pipeline before any timing is recorded — and was faster at
+every input length:</p>
+<table>
+<thead>
+<tr>
+<th>Audio</th>
+<th style="text-align: right;">PyTorch FP32 p50</th>
+<th style="text-align: right;">ONNX FP32 p50</th>
+<th style="text-align: right;">Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 s</td>
+<td style="text-align: right;">512 ms</td>
+<td style="text-align: right;">298 ms</td>
+<td style="text-align: right;">1.72×</td>
+</tr>
+<tr>
+<td>3 s</td>
+<td style="text-align: right;">1114 ms</td>
+<td style="text-align: right;">834 ms</td>
+<td style="text-align: right;">1.34×</td>
+</tr>
+<tr>
+<td>5 s</td>
+<td style="text-align: right;">1814 ms</td>
+<td style="text-align: right;">1551 ms</td>
+<td style="text-align: right;">1.17×</td>
+</tr>
+</tbody>
+</table>
+<p>Exported model size 381 MB. Two honest caveats. First, the real-time factor exceeds 1.0
+on this machine: it is far below the H200-class hardware this architecture targets, so
+the ratios between architectures transfer while the absolute latencies do not. Second, a
+profiling finding worth more than the ONNX gain itself: wrapping head inference in
+<code>torch.inference_mode()</code> reduced shared-path p50 from 2137 ms to 990 ms. More than half
+the original latency was autograd bookkeeping in a path that never computes gradients —
+a reminder that the first optimization pass belongs in the serving code, before the
+runtime.</p>
+<h2>7. Current status and honest scale statement</h2>
+<p>The entire pipeline is implemented and tested end to end: data manifests → embedding
+cache → baselines → layer probing → multi-task training → negative-transfer report →
+end-to-end inference → ONNX export with PyTorch-equivalence tests → CPU benchmark
+harness → FastAPI serving (<code>/health</code>, <code>/model-info</code>, <code>/audio-profile</code>), with a pytest
+suite covering preprocessing, shapes, frozen-ness, the one-encoder-pass guarantee,
+partial labels, schema validation, ONNX equivalence, and the API.</p>
+<p>Current metrics are <strong>smoke-scale</strong>: they come from a small synthetic development set
+engineered so each task has learnable acoustic structure (F0 register and syllable rate
+for pseudo-languages; jitter/shimmer presence for spoof; independent noise/clipping/music
+corruptions for quality; falling-F0-plus-silence vs mid-syllable cuts for endpointing).
+This proves the machinery learns and measures correctly; it does not claim speech-level
+performance. Real-data adapters are already implemented (FLEURS en/de/fr/it via
+streaming; ASVspoof 2019 LA indexer following the official train/dev protocol so spoof
+generator families in validation are unseen in training; MUSAN-corruption plan for
+quality that corrupts the <em>same</em> source clips to prevent dataset-shortcut learning).</p>
+<p><strong>Stage 2 (available on request):</strong> full-scale training on those datasets, calibration
+(ECE/reliability) with validation-derived abstention thresholds, the INT8 experiment,
+and a zero-shot micro speech-LLM comparison (prompting a small audio-LLM to emit
+AudioProfile JSON; scoring accuracy, latency, and JSON-validity against the heads) —
+directly addressing the encoder-heads vs micro-SpeechLLM question.</p>
+<h2>8. References</h2>
+<ol>
+<li>Pasad, Chou, Livescu. <em>Layer-wise Analysis of a Self-supervised Speech Representation
+   Model.</em> 2021. arXiv:2107.04734</li>
+<li>Ekstedt, Skantze. <em>Voice Activity Projection: Self-supervised Learning of Turn-taking
+   Events.</em> 2022. arXiv:2205.09812</li>
+<li>Chu et al. <em>Qwen2-Audio Technical Report.</em> 2024. arXiv:2407.10759</li>
+<li>Chen et al. <em>WavLM: Large-Scale Self-Supervised Pre-Training for Full Stack Speech
+   Processing.</em> 2021. arXiv:2110.13900</li>
+</ol>

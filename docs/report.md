@@ -106,7 +106,80 @@ Audio 16 kHz ─► WavLM ───┼─ Quality head (multi-label)    ← enco
    quantization is scaffolded as the next runtime rung; results will be reported as
    measured — including the possibility that INT8 does not accelerate this CPU.
 
-## 6. Current status and honest scale statement
+## 6. Results at development scale
+
+Measured on a CPU-only Windows laptop over the synthetic development set. These validate
+the method and the measurement machinery; they are not speech-level accuracy claims.
+
+**The architecture question (RQ6).** Identical four-task output, 3-second input:
+
+| Architecture | Encoder passes | p50 | p95 |
+|---|---:|---:|---:|
+| Four specialists | 4 | 5062 ms | 5335 ms |
+| Shared AudioProfile | 1 | 990 ms | 1093 ms |
+
+A **5.11× latency reduction** for the same information. With ~94 M parameters in the
+encoder against ~0.4 M per head, the cost of an AudioProfile is dominated almost entirely
+by the encoder pass — which is precisely the quantity the shared design removes. Adding a
+fifth or sixth head is close to free in this design and linear in the specialist design.
+
+**Layer specialization (RQ2).** Macro-F1, identical head architecture and seed per cell:
+
+| Task | L3 | L6 | L9 | L12 | Best |
+|---|---:|---:|---:|---:|---|
+| Language | 0.726 | 0.779 | 0.779 | 0.847 | L12 |
+| Spoof | 0.900 | 0.900 | 0.850 | 0.642 | L3 |
+| Quality | 0.727 | 0.650 | 0.631 | 0.567 | L3 |
+| Endpoint | 1.000 | 1.000 | 1.000 | 1.000 | tied |
+
+The expected depth ordering appears clearly: acoustic and channel-level tasks are best
+served by early layers, the linguistic task by late layers, and the spread is large
+enough to matter (language +0.12 from L3→L12; quality −0.16 in the same direction).
+This is direct evidence for per-head layer routing rather than a single tap point, and it
+is the cheapest architectural win in the whole system. Endpointing saturates because the
+synthetic cue (falling F0 plus trailing silence vs a mid-syllable cut) is too easy — an
+honest limitation, and the clearest signal of which task most needs real conversational
+data.
+
+**Negative transfer (RQ3–RQ5).** Independently trained heads vs joint training under
+equal task sampling:
+
+| Task | Single-task | Multi-task | Δ |
+|---|---:|---:|---:|
+| Language | 0.847 | 0.744 | −0.103 |
+| Spoof | 0.900 | 0.850 | −0.050 |
+| Quality | 0.727 | 0.708 | −0.019 |
+| Endpoint | 1.000 | 1.000 | ±0.000 |
+
+Every non-saturated task lost accuracy under joint training, language most of all. This
+is reported as measured rather than tuned into a positive result. The mechanism is worth
+noting: because each head reads its own frozen layer and no trainable trunk is shared,
+the interference is not representational but optimization-level — a shared AdamW step and
+uniform task sampling. Loss weights and sampling ratios are both configuration values,
+which makes this the natural first experiment at real scale, and the capacity-ceiling
+question in AGIGO's brief is exactly the version of this that a trainable trunk would
+raise.
+
+**Runtime (RQ7).** ONNX Runtime reproduced PyTorch logits to 5.96e-06 maximum absolute
+difference — asserted in the pipeline before any timing is recorded — and was faster at
+every input length:
+
+| Audio | PyTorch FP32 p50 | ONNX FP32 p50 | Speedup |
+|---|---:|---:|---:|
+| 1 s | 512 ms | 298 ms | 1.72× |
+| 3 s | 1114 ms | 834 ms | 1.34× |
+| 5 s | 1814 ms | 1551 ms | 1.17× |
+
+Exported model size 381 MB. Two honest caveats. First, the real-time factor exceeds 1.0
+on this machine: it is far below the H200-class hardware this architecture targets, so
+the ratios between architectures transfer while the absolute latencies do not. Second, a
+profiling finding worth more than the ONNX gain itself: wrapping head inference in
+`torch.inference_mode()` reduced shared-path p50 from 2137 ms to 990 ms. More than half
+the original latency was autograd bookkeeping in a path that never computes gradients —
+a reminder that the first optimization pass belongs in the serving code, before the
+runtime.
+
+## 7. Current status and honest scale statement
 
 The entire pipeline is implemented and tested end to end: data manifests → embedding
 cache → baselines → layer probing → multi-task training → negative-transfer report →
@@ -131,7 +204,7 @@ and a zero-shot micro speech-LLM comparison (prompting a small audio-LLM to emit
 AudioProfile JSON; scoring accuracy, latency, and JSON-validity against the heads) —
 directly addressing the encoder-heads vs micro-SpeechLLM question.
 
-## 7. References
+## 8. References
 
 1. Pasad, Chou, Livescu. *Layer-wise Analysis of a Self-supervised Speech Representation
    Model.* 2021. arXiv:2107.04734

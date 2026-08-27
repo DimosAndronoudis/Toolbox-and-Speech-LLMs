@@ -1,0 +1,36 @@
+{
+  "audio_duration_s": 3.0,
+  "tasks": [
+    "language",
+    "spoof",
+    "quality",
+    "endpoint"
+  ],
+  "shared_one_pass": {
+    "p50_ms": 990.4654499841854,
+    "p90_ms": 1211.928900051862,
+    "p95_ms": 1241.185434977524,
+    "p99_ms": 1261.1994068836793,
+    "mean_ms": 1018.9611000435738,
+    "rtf": 0.3396537000145246,
+    "runs": 12,
+    "encoder_passes": 1
+  },
+  "specialists": {
+    "p50_ms": 5062.47269990854,
+    "p90_ms": 6757.328649936244,
+    "p95_ms": 7068.46701989416,
+    "p99_ms": 7268.901803870685,
+    "mean_ms": 5281.4323082954315,
+    "rtf": 1.7604774360984772,
+    "runs": 12,
+    "encoder_passes": 4
+  },
+  "speedup_p50": 5.11120574674197,
+  "platform": {
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 142 Stepping 9, GenuineIntel",
+    "system": "Windows 10",
+    "python": "3.12.10"
+  }
+}

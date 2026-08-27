@@ -38,7 +38,7 @@ def main(config="configs/base.yaml"):
     rng = np.random.default_rng(0)
     audio3s = rng.standard_normal(sr * 3).astype(np.float32) * 0.1
     print("Benchmarking shared vs specialists (3 s audio)...")
-    core = benchmark_shared_vs_specialists(model, audio3s, sr)
+    core = benchmark_shared_vs_specialists(model, audio3s, sr, warmup=2, runs=12)
     core["platform"] = platform_info()
     save_report(core, bench_dir / "shared_vs_specialists.json")
     print(f"  shared p50={core['shared_one_pass']['p50_ms']:.0f}ms  "
@@ -54,7 +54,7 @@ def main(config="configs/base.yaml"):
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
 
     wrapper = ExportWrapper(model).eval()
-    with torch.inference_mode():
+    with torch.no_grad():
         torch_out = wrapper(torch.from_numpy(audio3s).unsqueeze(0))
     ort_out = onnx_logits(sess, audio3s)
     max_diff = max(
@@ -66,10 +66,10 @@ def main(config="configs/base.yaml"):
     # --- 3. PyTorch vs ONNX latency across durations ---
     runtime_report = {"platform": platform_info(), "tasks": tasks,
                       "onnx_max_abs_diff": max_diff, "durations": {}}
-    for dur in [1, 3, 5, 10]:
+    for dur in [1, 3, 5]:
         audio = rng.standard_normal(sr * dur).astype(np.float32) * 0.1
-        pt = benchmark_callable(lambda: model(audio), dur, warmup=3, runs=15)
-        ox = benchmark_callable(lambda: onnx_logits(sess, audio), dur, warmup=3, runs=15)
+        pt = benchmark_callable(lambda: model(audio), dur, warmup=2, runs=10)
+        ox = benchmark_callable(lambda: onnx_logits(sess, audio), dur, warmup=2, runs=10)
         runtime_report["durations"][f"{dur}s"] = {"pytorch_fp32": pt, "onnx_fp32": ox}
         print(f"  {dur:>2}s audio: pytorch p50={pt['p50_ms']:.0f}ms  "
               f"onnx p50={ox['p50_ms']:.0f}ms")

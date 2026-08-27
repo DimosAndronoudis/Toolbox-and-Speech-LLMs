@@ -19,7 +19,7 @@ def test_onnx_matches_pytorch(cfg, backbone, tmp_path):
     wrapper = ExportWrapper(model).eval()
     for dur in [1, 2]:  # dynamic axis must work for several lengths
         audio = (rng.standard_normal(cfg.backbone.sample_rate * dur) * 0.1).astype(np.float32)
-        with torch.inference_mode():
+        with torch.no_grad():
             torch_out = wrapper(torch.from_numpy(audio).unsqueeze(0))
         ort_out = onnx_logits(sess, audio)
         for t, o in zip(torch_out, ort_out):

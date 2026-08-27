@@ -31,11 +31,13 @@ class MultiTaskModel(nn.Module):
             logits[task] = head(pooled)
         return logits
 
+    @torch.inference_mode()
     def forward(self, audio: np.ndarray) -> dict[str, torch.Tensor]:
         """audio waveform -> ONE encoder pass -> all task logits."""
         hidden_states = self.backbone.hidden_states(audio)
         return self.forward_from_hidden(hidden_states)
 
+    @torch.inference_mode()
     def forward_specialist(self, audio: np.ndarray, task: str) -> torch.Tensor:
         """Baseline for the specialists-vs-shared benchmark: one full encoder
         pass serving a single head (called once per task = N passes)."""
