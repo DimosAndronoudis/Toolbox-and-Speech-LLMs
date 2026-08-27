@@ -35,7 +35,6 @@ Audio ──► WavLM ────────┼─ Quality (multi-label)    �
   and a prioritized roadmap of what remains to be done.
 - [`docs/report.pdf`](docs/report.pdf) — short version (motivation, architecture, method,
   results) for a first read.
-- [`TODO.md`](TODO.md) — the running decision log for the build itself.
 
 ## Research questions
 
