@@ -1,0 +1,60 @@
+# Central configuration. No research choice is hard-coded in Python.
+
+backbone:
+  name: microsoft/wavlm-base-plus
+  sample_rate: 16000
+  hidden_size: 768
+  # Layers cached/probed. 0 = CNN feature-projection output, 1..12 = transformer layers.
+  probe_layers: [3, 6, 9, 12]
+  max_duration_s: 12.0
+
+pooling:
+  method: mean          # mean | mean_std
+
+heads:
+  hidden_dim: 256
+  dropout: 0.1
+
+tasks:
+  language:
+    type: multiclass
+    labels: [en, de, fr, it]
+    layer: 9            # updated after layer probing
+    loss_weight: 1.0
+    abstain_threshold: 0.60
+  spoof:
+    type: multiclass
+    labels: [bonafide, synthetic]
+    layer: 12
+    loss_weight: 1.0
+    abstain_threshold: 0.60
+  quality:
+    type: multilabel
+    labels: [noise, clipping, music, silence]
+    layer: 3
+    loss_weight: 1.0
+    decision_threshold: 0.5
+  endpoint:
+    type: multiclass
+    labels: [finished, continue]
+    layer: 9
+    loss_weight: 1.0
+    abstain_threshold: 0.60
+
+training:
+  batch_size: 32
+  epochs: 30
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  seed: 42
+  # multi-task batching: task-specific batches drawn with these probabilities
+  task_sampling: { language: 0.25, spoof: 0.25, quality: 0.25, endpoint: 0.25 }
+
+paths:
+  manifests: data/manifests
+  cache: data/cached
+  models: models
+  reports: reports
+
+profile:
+  schema_version: "1.0"

@@ -1,0 +1,11 @@
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+data/raw/
+data/cached/
+data/dev/
+models/*.pt
+models/*.onnx
+.hf_cache/

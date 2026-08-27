@@ -1,0 +1,35 @@
+[project]
+name = "audioprofile"
+version = "0.1.0"
+description = "Multi-task AudioProfile for real-time voice agents: one frozen speech encoder, many lightweight heads, structured JSON output."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Dimos Andronoudis" }]
+dependencies = [
+    "torch",
+    "transformers",
+    "numpy",
+    "soundfile",
+    "scipy",
+    "pydantic>=2",
+    "pyyaml",
+    "fastapi",
+    "uvicorn",
+    "python-multipart",
+    "onnx",
+    "onnxruntime",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "httpx"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long-running tests (ONNX export)"]
