@@ -1,5 +1,6 @@
 venv/
 starting-point.txt
+TODO.md
 docs/*.html
 __pycache__/
 *.pyc

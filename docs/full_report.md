@@ -37,37 +37,30 @@ Section 12 states precisely what remains to be done.
 
 ---
 
-## 1. The problem
+## 1. Motivation
 
-The moment a caller stops speaking, a voice agent must answer many questions at once.
-Which language, and did the caller switch mid-sentence? Has the caller actually finished,
-or only paused to think? Did two people talk at once? Is the channel noisy, clipped, or
-carrying hold music? Is there a digit string coming, where transcription is least
-reliable and errors cost most? Is this even a real human voice?
+When a caller stops speaking, a voice agent must resolve several properties of the
+utterance simultaneously: language and accent, channel condition, whether two speakers
+overlapped, whether the voice is synthetic, and whether the turn has genuinely ended. In a
+conventional stack each property is produced by its own specialist model, so a single turn
+incurs a chain of forward passes and a corresponding number of deployments to maintain.
+Accuracy on any individual task is not the difficulty — capable open models exist for most
+of them. The difficulty is answering all of them, on every turn, within the latency budget
+of a live call.
 
-In a conventional stack each answer comes from its own model. Eight questions mean eight
-forward passes and eight deployments to maintain. For a live call this is the wrong shape
-of cost: it is slow, expensive, and does not fit the time budget of a single turn.
+## 2. Hypothesis and scope
 
-Accuracy on any one of these tasks is not the hard part — strong open models already
-exist for most of them. The hard part is answering **all of them, on every turn, inside a
-live call**.
+Self-supervised speech encoders such as WavLM encode much of the relevant information
+already, and encode different categories of it at different depths. If that holds, a
+single encoder pass can serve many heads at once, reducing the marginal cost of each
+additional field from the cost of a model to the cost of a small classifier.
 
-## 2. The hypothesis
-
-Self-supervised speech encoders such as WavLM already encode a great deal of what these
-questions ask about — and encode different kinds of it at different depths. If that is
-true, then one encoder pass can serve many heads at once, and the per-task cost collapses
-to the cost of a small classifier rather than the cost of a model.
-
-This project tests that claim at a scale honest for a single laptop, and quantifies both
-what it buys (latency) and what it costs (per-task accuracy under joint training).
-
-**Scope decision, stated up front.** The goal is explicitly *not* to reproduce a
-production system or a 168k-hour training run. It is to build the smallest credible
-system that demonstrates the architecture, and to **measure every trade-off rather than
-assert it**. The laptop constraint is treated as a design discipline, not an apology: it
-forces a frozen encoder, cached representations, small heads, and real benchmarking.
+This project evaluates that claim and quantifies both what it provides (latency) and what
+it costs (per-task accuracy under joint training). The objective is explicitly not to
+reproduce a production system or a large-scale training run, but to build the smallest
+credible implementation of the architecture and to measure each trade-off rather than
+assert it. The CPU-only constraint is treated as a design discipline: it requires a frozen
+encoder, cached representations, small heads, and honest benchmarking.
 
 ## 3. The AudioProfile contract
 
@@ -122,9 +115,9 @@ under `inference_mode`. The encoder is a feature extractor. The research questio
 representation *reuse*, not fine-tuning, and freezing is what makes the whole project fit
 on a laptop. The backbone is swappable through configuration.
 
-**Per-task layer routing.** Encoders hold different information at different depths
-(Pasad et al., 2021). Rather than assume the last layer is best for everything, each head
-reads its own layer, chosen by the probing experiment in Section 9. Layer 0 is the CNN
+**Per-task layer routing.** Encoders hold different information at different depths.
+Rather than assume the last layer is best for everything, each head reads its own layer,
+chosen by the probing experiment in Section 9. Layer 0 is the CNN
 feature-projection output; 1–12 are transformer layers.
 
 **Heads.** One shared architecture reused by every task — `Linear(768→256) → GELU →
@@ -467,6 +460,37 @@ silence, added channel noise) returns a coherent profile — correct on all four
  "duration_s": 3.17, "processing_ms": 1354.2}
 ```
 
+### 9.6 What is deliberately not measured at this stage, and why
+
+Four results that belong in the finished study are absent here: full-scale accuracy on
+real corpora, INT8 quantization, calibrated abstention thresholds, and the micro
+speech-LLM comparison. Their omission is a scoping decision rather than an open gap, and
+the reasoning is worth stating.
+
+This deliverable is scoped to establish that the **architecture and the measurement
+methodology are correct and complete**, using only hardware and data available
+immediately. Every number in Section 9 can therefore be reproduced by a reviewer in a
+single sitting with no downloads, no registrations, and no GPU. That property is worth
+more at this stage than a larger number obtained from a pipeline nobody else can run.
+
+The deferred work is bounded by time and access rather than by design:
+
+- **Full-scale training** requires the ASVspoof 2019 LA download (registration, ~8 GB)
+  plus FLEURS streaming, MUSAN, and LibriSpeech alignments, then re-caching — on the order
+  of days of wall-clock time, most of it transfer and encoder passes.
+- **INT8 quantization** requires the FP32 quality baseline on real data first, since the
+  entire point of the experiment is localizing where degradation appears.
+- **Calibrated thresholds** must be derived from validation curves on real data;
+  computing them on synthetic data would produce thresholds that transfer to nothing.
+- **The speech-LLM comparison** requires downloading an audio-LLM and building a
+  generation harness — roughly a day, and independent of the rest.
+
+Critically, none of this requires changes to the code in this repository. The dataset
+adapters write into the same manifest format the pipeline already consumes, so Stage 2 is
+executed by running the existing scripts against different manifests. That is precisely
+what the manifest abstraction and the configuration discipline were built for, and it is
+why the roadmap in Section 12 is expressed as runs rather than as features.
+
 ---
 
 ## 10. Reproducing every number
@@ -611,21 +635,3 @@ The laptop limitation turned out to be a useful constraint rather than a handica
 forced the smallest credible system that proves the architectural idea, and it made
 measuring every trade-off cheaper than hand-waving past it.
 
----
-
-## 14. References
-
-1. Pasad, Chou, Livescu. *Layer-wise Analysis of a Self-supervised Speech Representation
-   Model.* ASRU 2021. arXiv:2107.04734
-2. Ekstedt, Skantze. *Voice Activity Projection: Self-supervised Learning of Turn-taking
-   Events.* Interspeech 2022. arXiv:2205.09812
-3. Chu et al. *Qwen2-Audio Technical Report.* 2024. arXiv:2407.10759
-4. Chen et al. *WavLM: Large-Scale Self-Supervised Pre-Training for Full Stack Speech
-   Processing.* IEEE JSTSP 2022. arXiv:2110.13900
-5. Todisco et al. *ASVspoof 2019: Future Horizons in Spoofed and Fake Audio Detection.*
-   Interspeech 2019. arXiv:1904.05441
-6. Conneau et al. *FLEURS: Few-shot Learning Evaluation of Universal Representations of
-   Speech.* SLT 2022. arXiv:2205.12446
-7. Snyder, Chen, Povey. *MUSAN: A Music, Speech, and Noise Corpus.* 2015. arXiv:1510.08484
-8. ONNX Runtime documentation — performance tuning and quantization.
-   https://onnxruntime.ai/docs/performance/

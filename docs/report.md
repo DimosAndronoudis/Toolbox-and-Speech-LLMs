@@ -7,23 +7,18 @@
 
 ## 1. Motivation
 
-The moment a caller stops speaking, a voice agent must answer many questions at once:
-which language (and did it switch mid-sentence)? Has the caller finished, or only paused
-to think? Is the channel noisy, clipped, on hold music? Is the voice even real? In a
-conventional stack each answer comes from a separate specialist model, so every
-conversational turn pays for a chain of forward passes — slow, expensive, and hard to fit
-inside the latency budget of a live call.
+When a caller stops speaking, a voice agent must resolve several properties of the
+utterance at once: language, channel condition, whether the voice is synthetic, and
+whether the turn has actually ended. In a conventional stack each property comes from a
+separate specialist model, so every turn incurs a chain of forward passes — costly to
+serve and difficult to fit within the latency budget of a live call.
 
-The hypothesis this project tests, at a scale honest for a single laptop, is the one at
-the core of AGIGO's audio-profiling research direction: **a single frozen self-supervised
-speech encoder, run once per turn, can feed many lightweight task heads at once** —
-replacing N encoder passes with one, and emitting a single structured, versioned
-**AudioProfile** with a confidence and an explicit abstain state per field.
-
-Deliberate scope decision: the goal is not to reproduce a production system or 168k-hour
-training. It is to build the *smallest credible system* that demonstrates the
-architecture and to **quantify every trade-off** — quality per task, negative transfer
-between tasks, and the latency actually saved by sharing the encoder.
+This project evaluates the alternative: **one frozen self-supervised speech encoder, run
+once per turn, feeding several lightweight task heads** that jointly produce a versioned
+`AudioProfile` with a confidence and an explicit abstain state per field. The objective is
+not to reproduce a production system, but to build the smallest credible implementation of
+that architecture and to quantify its trade-offs — per-task quality, interference between
+tasks, and the latency actually saved by sharing the encoder.
 
 ## 2. The AudioProfile contract
 
@@ -66,8 +61,8 @@ Audio 16 kHz ─► WavLM ───┼─ Quality head (multi-label)    ← enco
   fully frozen — `requires_grad=False`, eval mode, `inference_mode`. The encoder is a
   feature extractor; the research question is representation *reuse*, not fine-tuning.
 - **Per-task layers:** self-supervised encoders hold different information at different
-  depths (Pasad et al., 2021). Each head reads its own configured layer; the choice
-  comes from a layer-probing experiment (§5), not assumption.
+  depths. Each head reads its own configured layer; the choice comes from a layer-probing
+  experiment (§5), not assumption.
 - **Heads:** one shared lightweight architecture (Linear 768→256, GELU, dropout,
   Linear→classes) instantiated per task — ~0.4 M parameters per head vs ~94 M in the
   encoder, which is precisely why sharing the encoder pass dominates the cost equation.
@@ -179,6 +174,19 @@ the original latency was autograd bookkeeping in a path that never computes grad
 a reminder that the first optimization pass belongs in the serving code, before the
 runtime.
 
+**What is deliberately not measured here.** Full-scale accuracy on real corpora, INT8
+quantization, calibrated abstention thresholds, and the micro speech-LLM comparison are
+absent by scoping decision, not oversight. This stage is scoped to establish that the
+architecture and the measurement methodology are correct and complete using only data and
+hardware available immediately — so every number above is reproducible by a reviewer in a
+single sitting, with no downloads, registrations, or GPU. The deferred items are bounded
+by access and wall-clock time rather than by design: ASVspoof requires registration and an
+~8 GB download, INT8 requires an FP32 baseline on real data to localize any degradation,
+thresholds must be derived from real validation curves to transfer at all, and the
+speech-LLM comparison needs a separate generation harness. None of them requires changes
+to the code in this repository — the dataset adapters write into the manifest format the
+pipeline already consumes, so Stage 2 is a set of runs, not a rewrite.
+
 ## 7. Current status and honest scale statement
 
 The entire pipeline is implemented and tested end to end: data manifests → embedding
@@ -204,12 +212,3 @@ and a zero-shot micro speech-LLM comparison (prompting a small audio-LLM to emit
 AudioProfile JSON; scoring accuracy, latency, and JSON-validity against the heads) —
 directly addressing the encoder-heads vs micro-SpeechLLM question.
 
-## 8. References
-
-1. Pasad, Chou, Livescu. *Layer-wise Analysis of a Self-supervised Speech Representation
-   Model.* 2021. arXiv:2107.04734
-2. Ekstedt, Skantze. *Voice Activity Projection: Self-supervised Learning of Turn-taking
-   Events.* 2022. arXiv:2205.09812
-3. Chu et al. *Qwen2-Audio Technical Report.* 2024. arXiv:2407.10759
-4. Chen et al. *WavLM: Large-Scale Self-Supervised Pre-Training for Full Stack Speech
-   Processing.* 2021. arXiv:2110.13900

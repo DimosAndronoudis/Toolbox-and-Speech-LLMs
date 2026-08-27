@@ -112,6 +112,16 @@ between architectures transfer while the absolute milliseconds do not. One measu
 worth recording: wrapping head inference in `torch.inference_mode()` cut shared-path p50
 from 2137 ms to 990 ms — over half the original latency was autograd bookkeeping in a
 path that never needs gradients.
+
+**What is deliberately not measured here.** Full-scale accuracy on real corpora, INT8
+quantization, calibrated abstention thresholds, and the micro speech-LLM comparison are
+absent by scoping decision. This stage establishes that the architecture and the
+measurement methodology are correct and complete using only data and hardware available
+immediately, so every table above is reproducible in one sitting with no downloads,
+registrations, or GPU. The deferred items are bounded by access and wall-clock time, not
+by design, and none requires changing the code here — the dataset adapters write into the
+manifest format the pipeline already consumes, so the next stage is a set of runs rather
+than a rewrite. Section 12 of the full report gives the prioritized plan.
 <!-- RESULTS:END -->
 
 ## Reproduce
