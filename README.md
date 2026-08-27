@@ -27,6 +27,16 @@ Audio ──► WavLM ────────┼─ Quality (multi-label)    �
 > zero downloads; real-data adapters (FLEURS, ASVspoof 2019 LA) are implemented in
 > `scripts/prepare_real_data.py` and full-scale numbers are Stage 2.
 
+## Documents
+
+- **[`docs/full_report.pdf`](docs/full_report.pdf)** — the complete technical report:
+  every design decision and why, the data (what is used now and what real corpora are
+  wired up), the pitfalls addressed, all results with interpretation, honest limitations,
+  and a prioritized roadmap of what remains to be done.
+- [`docs/report.pdf`](docs/report.pdf) — short version (motivation, architecture, method,
+  results) for a first read.
+- [`TODO.md`](TODO.md) — the running decision log for the build itself.
+
 ## Research questions
 
 - **RQ1** Can one frozen speech encoder support several AudioProfile tasks at once?

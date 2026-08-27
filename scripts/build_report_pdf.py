@@ -1,4 +1,7 @@
-"""Render docs/report.md to docs/report.pdf via styled HTML + headless Edge."""
+"""Render a docs/*.md report to PDF via styled HTML + headless Edge.
+
+    python scripts/build_report_pdf.py [stem ...]     # default: report full_report
+"""
 from __future__ import annotations
 
 import subprocess
@@ -24,10 +27,10 @@ td, th { border: 1px solid #999; padding: .3em .6em; }
 """
 
 
-def main():
-    md_path = ROOT / "docs" / "report.md"
-    html_path = ROOT / "docs" / "report.html"
-    pdf_path = ROOT / "docs" / "report.pdf"
+def build(stem: str) -> None:
+    md_path = ROOT / "docs" / f"{stem}.md"
+    html_path = ROOT / "docs" / f"{stem}.html"
+    pdf_path = ROOT / "docs" / f"{stem}.pdf"
     body = markdown.markdown(md_path.read_text(encoding="utf-8"),
                              extensions=["tables", "fenced_code"])
     html_path.write_text(
@@ -37,11 +40,12 @@ def main():
     subprocess.run(
         [EDGE, "--headless", "--disable-gpu", f"--print-to-pdf={pdf_path}",
          "--no-pdf-header-footer", str(html_path)],
-        check=True, timeout=120,
+        check=True, timeout=180,
     )
+    html_path.unlink()  # intermediate artefact only
     print(f"Wrote {pdf_path}")
 
 
 if __name__ == "__main__":
-    main()
-    sys.exit(0)
+    for stem in (sys.argv[1:] or ["report", "full_report"]):
+        build(stem)
