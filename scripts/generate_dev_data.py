@@ -98,11 +98,12 @@ def save(task, idx, sig):
     return str(path.relative_to(ROOT)).replace("\\", "/")
 
 
-LANGS = {  # pseudo-language acoustic identities
-    "en": dict(f0=110, syllable_rate=3.0),
-    "de": dict(f0=150, syllable_rate=4.5),
-    "fr": dict(f0=210, syllable_rate=6.0),
-    "it": dict(f0=290, syllable_rate=8.0),
+LANGS = {  # pseudo-language identities: overlapping parameter ranges on purpose,
+    # so classes are learnable but NOT trivially separable
+    "en": dict(f0=130, syllable_rate=3.2),
+    "de": dict(f0=160, syllable_rate=4.2),
+    "fr": dict(f0=190, syllable_rate=5.2),
+    "it": dict(f0=220, syllable_rate=6.2),
 }
 
 
@@ -118,18 +119,22 @@ def main(per_class=24, seed=42):
     for lang, p in LANGS.items():
         for i in range(per_class):
             sig = pseudo_speech(rng, dur_s=rng.uniform(2.0, 3.0),
-                                f0=p["f0"] * rng.uniform(0.92, 1.08),
-                                syllable_rate=p["syllable_rate"] * rng.uniform(0.9, 1.1))
+                                f0=p["f0"] * rng.uniform(0.80, 1.25),
+                                syllable_rate=p["syllable_rate"] * rng.uniform(0.78, 1.28))
+            sig = add_noise(sig, rng, snr_db=rng.uniform(12, 25))  # channel variability
             lang_samples.append(Sample(f"language_{idx:04d}", save("language", idx, sig),
                                        split_of(i, per_class), {"language": lang}))
             idx += 1
     write_manifest(lang_samples, MANIFESTS / "language.jsonl")
 
     spoof_samples = []
-    for label, (jit, shim) in {"bonafide": (0.03, 0.2), "synthetic": (0.0, 0.0)}.items():
+    for label, (jit_lo, jit_hi, shim) in {"bonafide": (0.008, 0.03, 0.12),
+                                          "synthetic": (0.0, 0.002, 0.0)}.items():
         for i in range(per_class * 2):
             sig = pseudo_speech(rng, f0=rng.uniform(100, 300),
-                                syllable_rate=rng.uniform(3, 8), jitter=jit, shimmer=shim)
+                                syllable_rate=rng.uniform(3, 8),
+                                jitter=rng.uniform(jit_lo, jit_hi), shimmer=shim)
+            sig = add_noise(sig, rng, snr_db=rng.uniform(15, 30))
             spoof_samples.append(Sample(f"spoof_{idx:04d}", save("spoof", idx, sig),
                                         split_of(i, per_class * 2), {"spoof": label}))
             idx += 1
@@ -141,11 +146,11 @@ def main(per_class=24, seed=42):
         sig = pseudo_speech(rng, f0=rng.uniform(100, 300), syllable_rate=rng.uniform(3, 8))
         labels = {"noise": 0, "clipping": 0, "music": 0, "silence": 0}
         if rng.random() < 0.4:
-            sig, labels["noise"] = add_noise(sig, rng), 1
+            sig, labels["noise"] = add_noise(sig, rng, snr_db=rng.uniform(3, 15)), 1
         if rng.random() < 0.3:
-            sig, labels["clipping"] = add_clipping(sig), 1
+            sig, labels["clipping"] = add_clipping(sig, factor=rng.uniform(1.6, 4.0)), 1
         if rng.random() < 0.3:
-            sig, labels["music"] = add_music(sig, rng), 1
+            sig, labels["music"] = add_music(sig, rng, level=rng.uniform(0.15, 0.45)), 1
         if not any(labels.values()) and rng.random() < 0.5:
             sig, labels["silence"] = make_silence(sig, rng), 1
         sig = np.clip(sig, -1, 1)
@@ -160,6 +165,7 @@ def main(per_class=24, seed=42):
         for i in range(per_class * 2):
             sig = pseudo_speech(rng, f0=rng.uniform(100, 300),
                                 syllable_rate=rng.uniform(3, 8), **kw)
+            sig = add_noise(sig, rng, snr_db=rng.uniform(12, 25))
             ep_samples.append(Sample(f"endpoint_{idx:04d}", save("endpoint", idx, sig),
                                      split_of(i, per_class * 2), {"endpoint": label}))
             idx += 1

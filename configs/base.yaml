@@ -19,13 +19,13 @@ tasks:
   language:
     type: multiclass
     labels: [en, de, fr, it]
-    layer: 9            # updated after layer probing
+    layer: 12           # from layer probing (reports/metrics/layer_probing.csv)
     loss_weight: 1.0
     abstain_threshold: 0.60
   spoof:
     type: multiclass
     labels: [bonafide, synthetic]
-    layer: 12
+    layer: 3            # from layer probing: spoof cues are low-level acoustic
     loss_weight: 1.0
     abstain_threshold: 0.60
   quality:
@@ -37,7 +37,7 @@ tasks:
   endpoint:
     type: multiclass
     labels: [finished, continue]
-    layer: 9
+    layer: 9            # probing tied across layers on dev data; 9 kept as default
     loss_weight: 1.0
     abstain_threshold: 0.60
 
